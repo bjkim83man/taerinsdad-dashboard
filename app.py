@@ -73,7 +73,7 @@ def require_member_login():
             st.rerun()
         else:
             st.error("비밀번호가 맞지 않습니다. 최신 커뮤니티 게시글을 확인해 주세요.")
-    st.link_button("유튜브 커뮤니티 바로가기", "https://www.youtube.com/@Taerins_Dad/community", use_container_width=True)
+    st.link_button("유튜브 커뮤니티 바로가기", "https://www.youtube.com/@Taerins_Dad/posts", use_container_width=True)
     st.stop()
 
 require_member_login()
