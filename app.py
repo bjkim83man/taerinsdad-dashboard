@@ -1,3 +1,4 @@
+# v11.72: 업종 수급 오실레이터 페이지 분할 제거 · 기존 3열 크기 유지
 # v11.71: 업종 수급 오실레이터 원본 PNG 경량 저장 및 조회
 # v11.70: 국내 ETF 좌수증가 Top30 경량 업로드 및 저장
 # v11.69: 회원 홈 · 국내/미국 월단위 비중 자동연동 · 경량 요약 저장
@@ -5732,12 +5733,10 @@ if ACTIVE_PAGE == "업종 수급 오실레이터":
     else:
         pictures = osc_result["images"]
         st.caption(f"기준일(파일명): {osc_result['date']} · 총 {len(pictures)}개 업종")
-        # 한 화면 9개씩, 원본 3열 순서 유지. 모바일은 기존 CSS로 1열.
-        npage = (len(pictures)+8)//9
-        page = st.selectbox("업종 그림 페이지", list(range(npage)), format_func=lambda i: f"{i+1}/{npage} 페이지 · {i*9+1}~{min((i+1)*9,len(pictures))}번 업종", key="kr_sector_osc_page")
-        shown_pictures = pictures[page*9:page*9+9]
-        for offset in range(0,len(shown_pictures),3):
-            for col, picture in zip(st.columns(3), shown_pictures[offset:offset+3]):
+        # 원본 3열 크기 유지, 페이지 구분 없이 전체 업종을 세로 스크롤로 표시.
+        # 모바일은 기존 CSS로 1열. 저장/로딩 구조는 기존과 동일.
+        for offset in range(0,len(pictures),3):
+            for col, picture in zip(st.columns(3), pictures[offset:offset+3]):
                 with col:
                     st.image(picture["png"], caption=picture["name"], use_container_width=True)
 
