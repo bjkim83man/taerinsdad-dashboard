@@ -1,3 +1,4 @@
+# v11.68: 회원 전용 비밀번호 인증 추가 · 기존 전략 및 계산 유지
 # v11.67: 미국 월단위 현금100% 표시/비중해석 교정 · 불필요 SPY 변동성 제한 완전 삭제 · 투자전략과 다른 메뉴 유지
 # v11.65: 미국 월단위 V8.2 + 개선안 2조건(RESEARCH_TWO) · 날짜 및 전체평가기간 복구
 # v11.64: 미국 월단위 V8.2 · 이상가격 ETF 과거 전체 자동 제외 폐지, 티커/날짜 검사 및 실행 중단 · 기존 화면 유지
@@ -37,6 +38,46 @@ from xml.etree import ElementTree as ET
 # v11.36: 한국 ETF 소라티노/상대강도 run_korea_sector NameError 수정
 # v11.29: 월단위 전략 이번달/다음달 미리체크 요약 강화 + 미국 월말 신호 계산 수정 + 기존 v11.28 기능 유지
 st.set_page_config(page_title="태린이아빠 Market Dashboard", page_icon="📊", layout="wide")
+
+# v11.68: 회원 인증 — 모든 데이터 조회 및 메뉴 렌더링 전에 실행
+import hashlib
+import hmac
+
+def require_member_login():
+    try:
+        expected = st.secrets["MEMBER_PASSWORD"]
+        if not isinstance(expected, str) or not expected.strip():
+            raise ValueError("Missing member password")
+    except Exception:
+        st.title("태린이아빠 Market Dashboard")
+        st.warning("회원 인증 설정 중입니다. 관리자에게 문의해 주세요.")
+        st.stop()
+
+    fingerprint = hashlib.sha256(expected.encode("utf-8")).hexdigest()
+    current = st.session_state.get("_member_auth_fingerprint", "")
+    if hmac.compare_digest(current, fingerprint):
+        return
+
+    # 비밀번호 변경 또는 미인증 상태에서는 관리자 인증도 초기화
+    if current or st.session_state.get("admin_authenticated"):
+        st.session_state.clear()
+    st.title("🔒 태린이아빠 Market Dashboard")
+    st.subheader("유튜브 멤버십 회원 전용 서비스")
+    st.info("비밀번호는 유튜브 커뮤니티 멤버십 전용 게시글에서 확인하실 수 있습니다.\n\n회원 전용 서비스 보호를 위해 비밀번호는 1~2주마다 변경됩니다.\n\n비밀번호의 외부 공유는 삼가 부탁드립니다.")
+    with st.form("member_login_form", clear_on_submit=True):
+        entered = st.text_input("회원 전용 비밀번호", type="password", placeholder="비밀번호를 입력해 주세요.")
+        submitted = st.form_submit_button("입장하기", use_container_width=True)
+    if submitted:
+        if hmac.compare_digest(entered.encode("utf-8"), expected.encode("utf-8")):
+            st.session_state["_member_auth_fingerprint"] = fingerprint
+            st.rerun()
+        else:
+            st.error("비밀번호가 맞지 않습니다. 최신 커뮤니티 게시글을 확인해 주세요.")
+    st.link_button("유튜브 커뮤니티 바로가기", "https://www.youtube.com/@Taerins_Dad/community", use_container_width=True)
+    st.stop()
+
+require_member_login()
+
 
 
 # ============================================================
@@ -2591,7 +2632,10 @@ if st.session_state.get("active_page") not in ALL_PAGES:
 
 with st.sidebar:
     st.markdown("## 태린이아빠")
-    st.caption("Market Dashboard · LIVE v11.63")
+    st.caption("Market Dashboard · LIVE v11.68")
+    if st.button("회원 로그아웃", key="member_logout", use_container_width=True):
+        st.session_state.clear()
+        st.rerun()
     st.link_button(
         "▶ 태린이아빠 주식투자 YouTube",
         "https://www.youtube.com/@Taerins_Dad",
