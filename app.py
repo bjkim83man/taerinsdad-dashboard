@@ -1,3 +1,4 @@
+# v11.71: 업종 수급 오실레이터 원본 PNG 경량 저장 및 조회
 # v11.70: 국내 ETF 좌수증가 Top30 경량 업로드 및 저장
 # v11.69: 회원 홈 · 국내/미국 월단위 비중 자동연동 · 경량 요약 저장
 # v11.68: 회원 전용 비밀번호 인증 추가 · 기존 전략 및 계산 유지
@@ -465,7 +466,7 @@ def load_active_result_only(active_key):
     """
     result_keys = [
         "liq", "fg", "canary", "trend", "rotation", "ai", "jp_tw_market",
-        "us_sector", "kr_sector", "kr_etf_shares", "kr_flow", "kr_fg", "kr_sio", "tw_revenue",
+        "us_sector", "kr_sector", "kr_etf_shares", "kr_flow", "kr_sector_osc", "kr_fg", "kr_sio", "tw_revenue",
         "kr_monthly", "us_monthly", "us_inverse",
     ]
 
@@ -2635,6 +2636,7 @@ NAV_GROUPS = {
         "한국 ETF 소라티노 및 상대강도",
         "한국 ETF 좌수증가",
         "한국 일별 수급 동향 점검",
+        "업종 수급 오실레이터",
     ],
     "투자전략": [
         "미국 52주 신고가 전략",
@@ -2649,7 +2651,7 @@ if st.session_state.get("active_page") not in ALL_PAGES:
 
 with st.sidebar:
     st.markdown("## 태린이아빠")
-    st.caption("Market Dashboard · LIVE v11.70")
+    st.caption("Market Dashboard · LIVE v11.71")
     if st.button("회원 로그아웃", key="member_logout", use_container_width=True):
         st.session_state.clear()
         st.rerun()
@@ -2797,7 +2799,7 @@ if _guide:
     st.caption("※ 하나의 지표만으로 매수·매도를 결정하기보다, 서로 다른 데이터가 같은 방향을 가리키는지 확인하는 점검용 화면입니다.")
 
 # 수동 업데이트 전용 상태
-for _k in ["liq","fg","canary","trend","rotation","ai","jp_tw_market","us_sector","kr_sector","kr_etf_shares","kr_flow","kr_sio","kr_monthly","us_monthly","us_inverse"]:
+for _k in ["liq","fg","canary","trend","rotation","ai","jp_tw_market","us_sector","kr_sector","kr_etf_shares","kr_flow","kr_sector_osc","kr_sio","kr_monthly","us_monthly","us_inverse"]:
     st.session_state.setdefault(_k+"_result", None)
     st.session_state.setdefault(_k+"_updated", None)
 
@@ -4320,6 +4322,7 @@ PAGE_STORAGE_KEY = {
     "한국 ETF 소라티노 및 상대강도": "kr_sector",
     "한국 ETF 좌수증가": "kr_etf_shares",
     "한국 일별 수급 동향 점검": "kr_flow",
+    "업종 수급 오실레이터": "kr_sector_osc",
     "한국 월단위 리밸런싱 투자전략": "kr_monthly",
     "미국 월단위 리밸런싱 투자전략": "us_monthly",
 }
@@ -5648,4 +5651,93 @@ if ACTIVE_PAGE == "한국 피어앤그리드 오실레이터":
         st.info("저장된 결과가 없습니다. 관리자가 최신 엑셀을 업로드해 한 번 계산·저장하면 이후 접속에서도 그대로 유지됩니다.")
     else:
         render_korea_fear_greed_graphs_only(r)
+
+
+
+# 업종 수급 오실레이터: 엑셀 내 고정 그림만 추출, 원본 시계열은 저장하지 않음.
+def extract_sector_oscillator_images(file_obj, filename):
+    def rels_path(part):
+        return posixpath.join(posixpath.dirname(part), "_rels", posixpath.basename(part)+".rels")
+    def resolve(part, target):
+        return posixpath.normpath(target.lstrip("/") if target.startswith("/") else posixpath.join(posixpath.dirname(part), target))
+    with zipfile.ZipFile(file_obj) as z:
+        def xml(part):
+            if z.getinfo(part).file_size > 5_000_000:
+                raise ValueError("엑셀 그림 구조가 너무 큽니다.")
+            return ET.fromstring(z.read(part))
+        def rels(part):
+            return {r.get("Id"): resolve(part,r.get("Target")) for r in xml(rels_path(part)) if r.get("TargetMode") != "External" and r.get("Target")}
+        rid = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+        embed = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
+        wb = "xl/workbook.xml"
+        sheet = next((e for e in xml(wb).findall(".//{*}sheet") if e.get("name") == "업종그래프"), None)
+        if sheet is None: raise ValueError("업종그래프 시트가 없습니다.")
+        part = rels(wb)[sheet.get(rid)]
+        sheet_rels = rels(part)
+        entries = []
+        total = 0
+        for drawing in xml(part).findall("{*}drawing"):
+            dpart = sheet_rels[drawing.get(rid)]
+            dr = rels(dpart)
+            for anchor in xml(dpart):
+                pic = anchor.find("{*}pic")
+                if pic is None: continue
+                pos = anchor.find("{*}from")
+                row = int(pos.findtext("{*}row", "0")) if pos is not None else 0
+                col = int(pos.findtext("{*}col", "0")) if pos is not None else 0
+                prop = pic.find(".//{*}cNvPr")
+                blip = pic.find(".//{*}blip")
+                if blip is None or blip.get(embed) not in dr: continue
+                media = dr[blip.get(embed)]
+                if not media.startswith("xl/media/") or not media.lower().endswith(".png"):
+                    raise ValueError("고정 PNG 그림 형식만 지원합니다.")
+                size = z.getinfo(media).file_size
+                total += size
+                if total > 12_000_000 or len(entries) >= 120:
+                    raise ValueError("그림 용량 또는 개수 제한을 초과했습니다.")
+                raw = z.read(media)
+                if not raw.startswith(b"\x89PNG\r\n\x1a\n"): raise ValueError("잘못된 PNG 그림입니다.")
+                label = (prop.get("descr") or prop.get("name") or "업종 그래프") if prop is not None else "업종 그래프"
+                entries.append((row, col, label.replace(" 수급 오실레이터 고정 그림", ""), raw))
+        if not entries: raise ValueError("업종그래프 시트에서 고정 그림을 찾지 못했습니다.")
+    entries.sort(key=lambda x: (x[0], x[1]))
+    match = re.search(r"(20\d{2})[.\-_]?(\d{2})[.\-_]?(\d{2})", filename)
+    date = "파일명에서 확인되지 않음"
+    if match:
+        try: date = datetime(*map(int, match.groups())).strftime("%Y-%m-%d")
+        except ValueError: pass
+    return {"date":date, "images":[{"name":x[2],"png":x[3]} for x in entries]}
+
+if ACTIVE_PAGE == "업종 수급 오실레이터":
+    st.subheader("업종 수급 오실레이터")
+    st.caption("업종그래프 시트의 원본 고정 PNG · 엑셀 배치 순서 그대로 · 재계산 없음")
+    if IS_ADMIN:
+        osc_upload = st.file_uploader("업종오실레이터 고정그림 엑셀 업로드", type=["xlsx"], key="kr_sector_osc_upload")
+        if osc_upload is not None and st.button("그림 추출 · GitHub 저장", key="kr_sector_osc_save"):
+            try:
+                osc_upload.seek(0)
+                new_osc = extract_sector_oscillator_images(osc_upload, osc_upload.name)
+                osc_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                ok, msg = github_save_result("kr_sector_osc", new_osc, osc_time)
+                if ok:
+                    st.session_state["kr_sector_osc_result"] = new_osc
+                    st.session_state["kr_sector_osc_updated"] = osc_time
+                    st.success(msg)
+                else: st.error(msg)
+            except Exception as exc: st.error(f"그림 추출 또는 저장 실패: {exc}")
+    updated_caption("kr_sector_osc")
+    osc_result = st.session_state.get("kr_sector_osc_result")
+    if not osc_result:
+        st.info("관리자가 고정그림 엑셀을 업로드하여 저장하면 표시됩니다.")
+    else:
+        pictures = osc_result["images"]
+        st.caption(f"기준일(파일명): {osc_result['date']} · 총 {len(pictures)}개 업종")
+        # 한 화면 9개씩, 원본 3열 순서 유지. 모바일은 기존 CSS로 1열.
+        npage = (len(pictures)+8)//9
+        page = st.selectbox("업종 그림 페이지", list(range(npage)), format_func=lambda i: f"{i+1}/{npage} 페이지 · {i*9+1}~{min((i+1)*9,len(pictures))}번 업종", key="kr_sector_osc_page")
+        shown_pictures = pictures[page*9:page*9+9]
+        for offset in range(0,len(shown_pictures),3):
+            for col, picture in zip(st.columns(3), shown_pictures[offset:offset+3]):
+                with col:
+                    st.image(picture["png"], caption=picture["name"], use_container_width=True)
 
