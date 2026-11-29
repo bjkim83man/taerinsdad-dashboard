@@ -1,3 +1,4 @@
+# v11.70: 국내 ETF 좌수증가 Top30 경량 업로드 및 저장
 # v11.69: 회원 홈 · 국내/미국 월단위 비중 자동연동 · 경량 요약 저장
 # v11.68: 회원 전용 비밀번호 인증 추가 · 기존 전략 및 계산 유지
 # v11.67: 미국 월단위 현금100% 표시/비중해석 교정 · 불필요 SPY 변동성 제한 완전 삭제 · 투자전략과 다른 메뉴 유지
@@ -464,7 +465,7 @@ def load_active_result_only(active_key):
     """
     result_keys = [
         "liq", "fg", "canary", "trend", "rotation", "ai", "jp_tw_market",
-        "us_sector", "kr_sector", "kr_flow", "kr_fg", "kr_sio", "tw_revenue",
+        "us_sector", "kr_sector", "kr_etf_shares", "kr_flow", "kr_fg", "kr_sio", "tw_revenue",
         "kr_monthly", "us_monthly", "us_inverse",
     ]
 
@@ -2632,6 +2633,7 @@ NAV_GROUPS = {
     "주도주·업종": [
         "미국 ETF 소라티노 및 상대강도",
         "한국 ETF 소라티노 및 상대강도",
+        "한국 ETF 좌수증가",
         "한국 일별 수급 동향 점검",
     ],
     "투자전략": [
@@ -2647,7 +2649,7 @@ if st.session_state.get("active_page") not in ALL_PAGES:
 
 with st.sidebar:
     st.markdown("## 태린이아빠")
-    st.caption("Market Dashboard · LIVE v11.69")
+    st.caption("Market Dashboard · LIVE v11.70")
     if st.button("회원 로그아웃", key="member_logout", use_container_width=True):
         st.session_state.clear()
         st.rerun()
@@ -2768,6 +2770,10 @@ PAGE_GUIDES = {
         "why": "국내 업종 ETF 중 KOSPI보다 강하면서 하락 위험 대비 성과가 좋은 업종을 찾기 위한 화면입니다. 단순 등락률보다 '주도력의 질'과 시장 내부 확산 정도를 같이 확인할 수 있습니다.",
         "check": "변동성 조정 모멘텀은 이평선 조건 없는 순위 하나만 보고, Sortino는 10일선·20일선·10주선 이상 조건을 각각 확인합니다. 여기에 Mansfield RS, KOSPI 대비 RS, Breadth, 쏠림, 정배열과 52주 신고가 전략을 함께 봅니다.",
     },
+    "한국 ETF 좌수증가": {
+        "why": "국내 업종·테마 ETF의 상장좌수 변화율을 확인합니다.",
+        "check": "원본 업종_증가Top30 선정 기준을 유지하고 1일 좌수증감률 내림차순으로 표시합니다. 좌수 증가는 실제 주식 순매수와 동일하지 않습니다.",
+    },
     "한국 일별 수급 동향 점검": {
         "why": "KRX의 사모·투신·연기금·외국인 실제 매수대금을 종목별 시가총액과 함께 비교해, 당일 어떤 종목에 자금이 강하게 들어왔는지 확인하는 화면입니다. 순매수가 아니라 각 투자주체의 거래대금_매수를 기준으로 봅니다.",
         "check": "시총대비 순위는 매수대금 ÷ 시가총액으로 작은 종목에 들어온 자금의 강도까지 비교하고, 절대매수금액 순위는 실제 매수 규모가 큰 종목을 봅니다. 사모·투신·연기금 평균순위는 세 기관의 시총대비 순위를 단순 평균한 값이며 외국인은 포함하지 않습니다. 각 표는 50등 이내 종목만 표시합니다.",
@@ -2791,7 +2797,7 @@ if _guide:
     st.caption("※ 하나의 지표만으로 매수·매도를 결정하기보다, 서로 다른 데이터가 같은 방향을 가리키는지 확인하는 점검용 화면입니다.")
 
 # 수동 업데이트 전용 상태
-for _k in ["liq","fg","canary","trend","rotation","ai","jp_tw_market","us_sector","kr_sector","kr_flow","kr_sio","kr_monthly","us_monthly","us_inverse"]:
+for _k in ["liq","fg","canary","trend","rotation","ai","jp_tw_market","us_sector","kr_sector","kr_etf_shares","kr_flow","kr_sio","kr_monthly","us_monthly","us_inverse"]:
     st.session_state.setdefault(_k+"_result", None)
     st.session_state.setdefault(_k+"_updated", None)
 
@@ -4312,6 +4318,7 @@ PAGE_STORAGE_KEY = {
     "미국 인버스 혼용 전략": "us_inverse",
     "미국 ETF 소라티노 및 상대강도": "us_sector",
     "한국 ETF 소라티노 및 상대강도": "kr_sector",
+    "한국 ETF 좌수증가": "kr_etf_shares",
     "한국 일별 수급 동향 점검": "kr_flow",
     "한국 월단위 리밸런싱 투자전략": "kr_monthly",
     "미국 월단위 리밸런싱 투자전략": "us_monthly",
@@ -5353,6 +5360,170 @@ if ACTIVE_PAGE == "한국 ETF 소라티노 및 상대강도":
 # ============================================================
 # 한국 일별 수급 동향 점검 · 관리자 KRX 엑셀 업로드형
 # ============================================================
+_etfs_DATE_RE = re.compile(r'^(?:19|20)\d{6}$')
+
+_etfs_NAME_PREFIX = re.compile(r'^(?:KODEX|TIGER|ACE|RISE|SOL|PLUS|HANARO|KOSEF|KIWOOM|TIMEFOLIO|KoAct|KOACT|1Q|WON|BNK|FOCUS|ARIRANG|TREX|KINDEX|KBSTAR|SMART|MASTER|WOORI|TRUSTON|UNICORN|DS|DAISHIN|HK|KCGI|WOORI|ITF|히어로즈)\s+',re.I)
+
+_etfs_SECTORS = [
+ ('반도체/장비', ['반도체','hbm','파운드리','메모리반도체','반도체소부장','dram','낸드','칩스']),
+ ('2차전지/배터리', ['2차전지','배터리','리튬','이차전지','전기차배터리']),
+ ('전력/원전', ['전력','원자력','원전','전선','송배전','변압기','전력기기','에너지인프라','smr','전력설비']),
+ ('방산/우주', ['방산','방위','우주','항공우주','방위산업']),
+ ('조선/해운', ['조선','해운','조선업','선박']),
+ ('바이오/헬스', ['바이오','헬스케어','제약','의료','신약','의약']),
+ ('금융/은행', ['은행','금융','보험','증권','금융지주']),
+ ('로봇/AI', ['로봇','휴머노이드','인공지능','ai','인공지능','자율주행']),
+ ('자동차/모빌리티', ['자동차','미래차','모빌리티','전기차','전장']),
+ ('IT/소프트웨어', ['소프트웨어','인터넷','게임','클라우드','200it','it플러스','테크','정보기술','플랫폼','빅테크']),
+ ('소비/유통', ['소비','화장품','뷰티','여행','레저','식품','음식료','패션','유통','엔터','미디어','콘텐츠','한류','kpop','k-pop']),
+ ('건설/인프라', ['건설','인프라','부동산','리츠','건축','산업재']),
+ ('에너지/정유', ['정유','석유','에너지','신재생','태양광','수소','풍력']),
+ ('소재/철강', ['철강','비철','구리','소재','희토류','광산']),
+ ('배당/가치', ['고배당','배당','밸류업','주주환원','가치주','우량주']),
+]
+
+_etfs_OVERSEAS_WORDS = ['미국','중국','차이나','일본','인도','인디아','대만','베트남','홍콩','글로벌','선진국','신흥국','유럽','프랑스','독일','영국','브라질','멕시코','아시아','나스닥','nasdaq','s&p','sp500','다우존스','dow','러셀','russell','msci world','미국채','엔비디아','테슬라','애플','마이크로소프트','일본','us ','usd','인도네시아','항셍','해외','중화권','미중','유로존','필라델피아','월드','world','인도니프티']
+
+_etfs_BONDS_WORDS=['채권','국고채','국채','단기채','머니마켓','금리','cd금리','sofr','kofr','mmf','통안채','종합채','회사채','우량채','krf','특수은행채','파킹','달러단기','예금','금융채','현금','초단기','rp액티브']
+
+_etfs_COMMODITY_WORDS=['금현물','금선물','은선물','귀금속','원유','천연가스','wti','브렌트','원자재','구리선물','달러선물','엔선물','통화선물','골드선물','은현물']
+
+_etfs_STRATEGY_WORDS=['커버드콜','coveredcall','타겟데일리','타겟위클리','옵션프리미엄']
+
+_etfs_DERIVATIVE_WORDS=['레버리지','인버스','2x','3x','-2x','-1x']
+
+def _etfs_is_broad_index(name):
+    n=_etfs_NAME_PREFIX.sub('',name.strip()).strip().lower().replace(' ','')
+    # 코스피200, 코스닥150, KRX300, 코스피, 코스닥, 200, 200TR/200선물/200동일가중.
+    # 반도체TOP10 / 200IT 같은 업종 지수는 여기 포함되지 않음.
+    patterns=[
+      r'^(?:코스피|kospi)(?:200|100|50)?(?:tr|선물|레버리지|인버스|동일가중|액티브|중소형|위클리|타겟|$|\()',
+      r'^(?:코스닥|kosdaq)(?:150|100|50)?(?:tr|선물|레버리지|인버스|동일가중|액티브|위클리|타겟|$|\()',
+      r'^krx(?:300|100|200|종합)(?:tr|레버리지|액티브|$|\()',
+      r'^200(?:tr|선물|레버리지|인버스|동일가중|액티브|커버드콜|위클리|타겟|$|\()',
+      r'^150(?:tr|선물|레버리지|인버스|액티브|$|\()',
+      r'^(?:msci|ftse)korea(?:tr|액티브|$|\()',
+      r'^한국(?:시장|종합주가지수)(?:$|\()',
+    ]
+    return any(re.search(p,n) for p in patterns)
+
+def _etfs_classify(name):
+    s=str(name).lower().replace(' ','')
+    broad=_etfs_is_broad_index(str(name))
+    if any(x in s for x in _etfs_DERIVATIVE_WORDS): kind='레버리지·인버스'
+    elif any(x in s for x in _etfs_STRATEGY_WORDS): kind='커버드콜·옵션'
+    elif any(x in s for x in _etfs_BONDS_WORDS): kind='채권·금리·현금'
+    elif any(x in s for x in _etfs_COMMODITY_WORDS): kind='원자재·통화'
+    elif any(x in s for x in _etfs_OVERSEAS_WORDS): kind='해외주식'
+    elif broad: kind='국내 시장대표지수'
+    else: kind='국내주식·기타'
+    sector='기타/미분류'
+    for label,words in _etfs_SECTORS:
+        if any(w in s for w in words):
+            sector=label;break
+    # broad index and derivatives never contribute to domestic sector view;
+    # coverage is deliberately conservative and independently reviewable.
+    sector_target=(kind=='국내주식·기타' and sector!='기타/미분류')
+    return {'유형':kind,'업종':sector,'지수ETF': '제외' if broad else '포함',
+            '지수제외대상':not broad,'업종대상':sector_target}
+
+def _etfs_normalize_code(v):
+    if v is None:return ''
+    if isinstance(v,(int,float)) and int(v)==v:return str(int(v)).zfill(6)
+    s=str(v).strip().upper()
+    if not s:return ''
+    if re.fullmatch(r'\d+(?:\.0+)?',s):return s.split('.')[0].zfill(6)
+    return s
+
+def _etfs_numeric(v):
+    if v is None or str(v).strip()=='': return None
+    try:
+        x = float(str(v).replace(',','').replace('%','').strip())
+        return x if x == x and abs(x) != float('inf') else None
+    except (TypeError, ValueError): return None
+
+def _etfs_safe_growth(a,b):
+    return b/a-1 if a is not None and b is not None and a>0 else None
+
+def run_etf_share_top30(uploaded_bytes):
+    from openpyxl import load_workbook
+    columns = ["종목코드", "ETF명", "1일 좌수증감률", "3거래일 좌수증감률", "5거래일 좌수증감률"]
+    book = load_workbook(io.BytesIO(uploaded_bytes), read_only=True, data_only=True)
+    try:
+        dates = []
+        for name in book.sheetnames:
+            if _etfs_DATE_RE.fullmatch(name):
+                try: datetime.strptime(name, "%Y%m%d")
+                except ValueError: continue
+                dates.append(name)
+        dates = sorted(dates)[-6:]
+        if len(dates) < 2:
+            raise ValueError("YYYYMMDD 날짜 시트가 최소 2개 필요합니다.")
+        history = []
+        for day in dates:
+            rows = iter(book[day].values)
+            header = next(rows, ())
+            head = [re.sub(r"\s+", "", str(v or "")) for v in header]
+            try: ci, ni, si = [head.index(x) for x in ("종목코드", "종목명", "상장좌수")]
+            except ValueError: raise ValueError(f"{day}: 종목코드·종목명·상장좌수 헤더를 확인하세요.")
+            values = {}
+            for row in rows:
+                code = _etfs_normalize_code(row[ci])
+                if not code or code in values: continue
+                shares = _etfs_numeric(row[si])
+                if shares is None or shares <= 0: continue
+                values[code] = (str(row[ni] or "").strip(), shares)
+            if not values: raise ValueError(f"{day}: 유효 ETF 없음")
+            history.append(values)
+    finally:
+        book.close()
+    result = []
+    for code in sorted(history[-1].keys() & history[-2].keys()):
+        name = history[-1][code][0]
+        if not _etfs_classify(name)["업종대상"]: continue
+        def growth(k):
+            if len(history) < k+1 or any(code not in h for h in history[-k-1:]): return None
+            return _etfs_safe_growth(history[-k-1][code][1], history[-1][code][1])
+        result.append([code, name, growth(1), growth(3), growth(5)])
+    df = pd.DataFrame(result, columns=columns)
+    for col in columns[2:]: df[col] = pd.to_numeric(df[col], errors="coerce")
+    # 동일한 업종_증가Top30 구성: 5일(부족시 3일/1일) 양수 순위, 이후 1일 내림차순 표시
+    sortcol = columns[4] if len(dates)>=6 else columns[3] if len(dates)>=4 else columns[2]
+    df = df.loc[df[sortcol]>0].sort_values([sortcol, columns[2]], ascending=False, kind="stable") if sortcol != columns[2] else df.loc[df[sortcol]>0].sort_values(sortcol, ascending=False, kind="stable")
+    df = df.head(30).sort_values(columns[2], ascending=False, kind="stable").reset_index(drop=True)
+    return {"table":df, "date":dates[-1], "sort_basis":sortcol, "observations":len(dates)}
+
+
+if ACTIVE_PAGE == "한국 ETF 좌수증가":
+    st.subheader("한국 ETF 좌수증가")
+    st.caption("국내 업종·테마 ETF · 업종_증가Top30 · 1일 좌수증감률 내림차순")
+    if IS_ADMIN:
+        etfs_file = st.file_uploader("KRX ETF 상장좌수 원천 엑셀 업로드", type=["xlsx"], key="kr_etf_shares_upload")
+        if etfs_file is not None and st.button("계산 · GitHub 저장", key="kr_etf_shares_run"):
+            with st.spinner("ETF 좌수증감률 계산 중..."):
+                try:
+                    new_result = run_etf_share_top30(etfs_file.getvalue())
+                    new_updated = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    ok, msg = github_save_result("kr_etf_shares", new_result, new_updated)
+                    if ok:
+                        st.session_state["kr_etf_shares_result"] = new_result
+                        st.session_state["kr_etf_shares_updated"] = new_updated
+                        st.success(msg)
+                    else: st.error(msg)
+                except Exception as exc:
+                    st.error(f"계산 또는 저장 실패: {exc}")
+    updated_caption("kr_etf_shares")
+    r = st.session_state.get("kr_etf_shares_result")
+    if r is None:
+        st.info("관리자가 원천 엑셀을 업로드하여 저장하면 최신 표가 표시됩니다.")
+    else:
+        st.caption(f"기준일: {r['date']} · 선정 기준: {r['sort_basis']} 양수 상위 30개 · 표시 순서: 1일 내림차순")
+        if r["observations"] < 6:
+            st.caption("관측일 부족으로 3일 또는 5일 수치는 공란일 수 있습니다.")
+        st.caption("날짜 시트가 연속 거래일이어야 정확한 거래일 증감률입니다. 상장좌수 분할·병합 등에 유의하세요.")
+        df = r["table"]
+        st.dataframe(df.style.format({c:"{:+.2%}" for c in df.columns[2:]}, na_rep="—"), hide_index=True, use_container_width=True)
+
 if ACTIVE_PAGE == "한국 일별 수급 동향 점검":
     st.subheader("한국 일별 수급 동향 점검")
     st.caption("KRX 사모·투신·연기금·외국인 매수대금과 시가총액을 이용한 당일 수급 순위")
