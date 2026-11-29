@@ -1,3 +1,4 @@
+# v11.69: 회원 홈 · 국내/미국 월단위 비중 자동연동 · 경량 요약 저장
 # v11.68: 회원 전용 비밀번호 인증 추가 · 기존 전략 및 계산 유지
 # v11.67: 미국 월단위 현금100% 표시/비중해석 교정 · 불필요 SPY 변동성 제한 완전 삭제 · 투자전략과 다른 메뉴 유지
 # v11.65: 미국 월단위 V8.2 + 개선안 2조건(RESEARCH_TWO) · 날짜 및 전체평가기간 복구
@@ -383,6 +384,20 @@ def github_save_result(key, result, updated):
             github_storage_stats.clear()
         except Exception:
             pass
+        if key in ("kr_monthly", "us_monthly"):
+            try:
+                source_sha = r.json().get("content", {}).get("sha")
+                snapshot = _home_monthly_snapshot(result, updated)
+                if snapshot is None or not source_sha:
+                    raise ValueError("월간 신호 또는 저장 버전 확인 불가")
+                snapshot["source_sha"] = source_sha
+                home_ok, home_msg = github_save_result(key + "_home", snapshot, updated)
+                if not home_ok:
+                    st.warning("홈 경량 요약 저장 실패: 원본 전략 결과는 저장되었습니다. 홈은 원본에서 요약을 복원합니다.")
+            except Exception:
+                st.warning("홈 경량 요약 저장 실패: 원본 전략 결과는 저장되었습니다. 홈은 원본에서 요약을 복원합니다.")
+            finally:
+                _home_file_versions.clear()
         return True, f"GitHub 저장 완료 · 경량 저장 {len(raw)/1024/1024:.2f} MB"
     try:
         detail = r.json().get("message", r.text)
@@ -448,8 +463,8 @@ def load_active_result_only(active_key):
     - 메뉴를 바꾸면 이전 메뉴의 큰 결과 객체를 즉시 비우고 gc를 실행한다.
     """
     result_keys = [
-        "liq", "fg", "canary", "rotation", "ai", "jp_tw_market",
-        "us_sector", "kr_sector", "kr_fg", "kr_sio", "tw_revenue",
+        "liq", "fg", "canary", "trend", "rotation", "ai", "jp_tw_market",
+        "us_sector", "kr_sector", "kr_flow", "kr_fg", "kr_sio", "tw_revenue",
         "kr_monthly", "us_monthly", "us_inverse",
     ]
 
@@ -2626,13 +2641,13 @@ NAV_GROUPS = {
         "한국 월단위 리밸런싱 투자전략",
     ],
 }
-ALL_PAGES = [p for pages in NAV_GROUPS.values() for p in pages]
+ALL_PAGES = ["홈"] + [p for pages in NAV_GROUPS.values() for p in pages]
 if st.session_state.get("active_page") not in ALL_PAGES:
-    st.session_state["active_page"] = "미국 유동성 체크"
+    st.session_state["active_page"] = "홈"
 
 with st.sidebar:
     st.markdown("## 태린이아빠")
-    st.caption("Market Dashboard · LIVE v11.68")
+    st.caption("Market Dashboard · LIVE v11.69")
     if st.button("회원 로그아웃", key="member_logout", use_container_width=True):
         st.session_state.clear()
         st.rerun()
@@ -2644,6 +2659,9 @@ with st.sidebar:
     )
     st.caption("영상 해설·시장 브리핑은 유튜브에서 함께 보실 수 있습니다.")
     st.markdown("---")
+    if st.button(("● " if st.session_state["active_page"] == "홈" else "") + "🏠 홈", key="nav_home", use_container_width=True, type="primary" if st.session_state["active_page"] == "홈" else "secondary"):
+        st.session_state["active_page"] = "홈"
+        st.rerun()
     for _group, _pages in NAV_GROUPS.items():
         st.markdown(f"**{_group}**")
         for _page in _pages:
@@ -4970,6 +4988,136 @@ def render_monthly_strategy_highlights(result, market):
 
     st.info("\n\n".join(lines))
     st.caption("※ 다음달 미리 체크는 최신 데이터일까지를 월말로 가정한 시뮬레이션이며, 실제 리밸런싱은 월말 확정 신호를 사용합니다.")
+
+
+# ============================================================
+# v11.69 · 회원 홈: 월간 전략의 경량 요약만 조회
+# ============================================================
+def _home_monthly_snapshot(result, updated):
+    pair = _monthly_signal_pair(result)
+    if pair is None:
+        return None
+    out = {"latest": str(pair["latest_data_date"].date()), "updated": str(updated or ""),
+           "current_period": str(pair["current_period"]), "next_period": str(pair["next_period"])}
+    for key in ("current", "preview"):
+        row = pair[key]
+        try:
+            stock = float(row.get("Final_Exposure", np.nan))
+            cash = float(row.get("Cash_Exposure", np.nan))
+            if not (np.isfinite(stock) and np.isfinite(cash) and 0 <= stock <= 1.00000001 and 0 <= cash <= 1.00000001 and abs(stock + cash - 1) < 1e-6):
+                return None
+        except (TypeError, ValueError):
+            return None
+        breadth = row.get("Breadth", np.nan)
+        out[key] = {"stock": stock, "cash": cash, "mode": _fmt_raw_text(row.get("Mode")),
+                    "signal": _fmt_signal_date(row.get("Signal_Date")),
+                    "effective": _fmt_signal_date(row.get("Effective_Date")),
+                    "breadth": float(breadth) if pd.notna(breadth) else None}
+    # Never promote a preview with no actual effective date to confirmed.
+    if out["current"]["effective"] in ("NaT", "None", ""):
+        out["current"] = None
+    if out["preview"]["effective"] not in ("NaT", "None", "") or out["preview"]["signal"] != out["latest"]:
+        out["preview"] = None
+    return out
+
+
+@st.cache_data(ttl=60, show_spinner=False, max_entries=1)
+def _home_file_versions():
+    # Directory metadata only, not the full strategy payloads.
+    url = f"https://api.github.com/repos/{GH_OWNER}/{GH_DATA_REPO}/contents/dashboard_data"
+    r = requests.get(url, headers=_gh_headers(), params={"ref": GH_BRANCH}, timeout=15)
+    r.raise_for_status()
+    return {item["name"]: item.get("sha") for item in r.json() if isinstance(item, dict) and item.get("type") == "file"}
+
+
+def _home_read_uncached(key):
+    # Legacy fallback: read one result at a time, never put full data in a home cache/session.
+    url = f"https://api.github.com/repos/{GH_OWNER}/{GH_DATA_REPO}/contents/dashboard_data/{key}.pkl"
+    headers = _gh_headers().copy()
+    headers["Accept"] = "application/vnd.github.raw+json"
+    r = requests.get(url, headers=headers, params={"ref": GH_BRANCH}, timeout=60)
+    r.raise_for_status()
+    raw = r.content
+    obj = pickle.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
+    return obj.get("result"), obj.get("updated")
+
+
+@st.cache_data(ttl=86400, show_spinner=False, max_entries=8)
+def _home_load_snapshot(key, source_sha, summary_sha):
+    # SHA-keyed cache contains only tiny dictionaries. A changed file invalidates the key.
+    if not source_sha:
+        return None
+    if summary_sha:
+        try:
+            snapshot, _ = _home_read_uncached(key + "_home")
+            if isinstance(snapshot, dict) and snapshot.get("source_sha") == source_sha:
+                return snapshot
+        except Exception:
+            pass
+    # Existing deployments do not yet have a summary. Extract from the existing saved result.
+    result, updated = _home_read_uncached(key)
+    try:
+        return _home_monthly_snapshot(result, updated)
+    finally:
+        del result
+        gc.collect()
+
+
+def _render_home_allocation(label, data, market):
+    import html as _html
+    esc = lambda v: _html.escape(str(v))
+    if not data:
+        st.info("확인 가능한 저장 신호가 없습니다.")
+        return
+    stock, cash = data["stock"] * 100, data["cash"] * 100
+    mode = _mode_korean(data.get("mode"), market)
+    breadth = data.get("breadth")
+    breadth_text = f"{breadth:.1%}" if breadth is not None else "-"
+    st.markdown(f"""<div class="card" style="margin:8px 0 12px;min-height:0">
+      <div class="label">{esc(label)}</div>
+      <div style="display:flex;justify-content:space-between;gap:8px;margin:8px 0;font-weight:800;font-size:1.15rem">
+        <span>주식 {stock:.0f}%</span><span>현금 {cash:.0f}%</span></div>
+      <div role="img" aria-label="주식 {stock:.0f}%, 현금 {cash:.0f}%" style="display:flex;height:13px;border-radius:8px;overflow:hidden;background:#66758a;margin-bottom:12px">
+        <div style="width:{stock:.6f}%;background:#4f9cff"></div><div style="width:{cash:.6f}%;background:#66758a"></div></div>
+      <div class="sub">{esc(mode)} · Breadth120 {esc(breadth_text)}</div>
+      <div class="sub">신호일 {esc(data.get('signal','-'))}{' · 적용일 '+esc(data['effective']) if data.get('effective') not in ('NaT','None','') else ''}</div>
+    </div>""", unsafe_allow_html=True)
+
+
+def render_home():
+    st.subheader("국장 · 미장 월간 주식/현금 비중")
+    st.caption("자동 연동: 투자전략 → 한국 월단위 리밸런싱 투자전략 / 미국 월단위 리밸런싱 투자전략")
+    st.caption("각 시장별 월말 목표비중입니다. 다음 달 잠정 비중은 최신 종가를 월말로 가정한 값이며, 실제 보유비중이나 확정 매매 신호가 아닙니다. 미국 금속 ETF도 투자비중에 포함됩니다.")
+    if st.button("저장된 비중 새로고침", key="refresh_home_allocation"):
+        _home_file_versions.clear()
+        _home_load_snapshot.clear()
+    try:
+        versions = _home_file_versions()
+    except Exception:
+        st.warning("저장소의 최신 버전을 확인할 수 없습니다. 잠시 후 새로고침해 주세요.")
+        return
+    columns = st.columns(2)
+    for col, key, market, title in zip(columns, ("kr_monthly", "us_monthly"), ("KR", "US"), ("🇰🇷 국장", "🇺🇸 미장")):
+        with col:
+            st.markdown("### " + title)
+            try:
+                snapshot = _home_load_snapshot(key, versions.get(key + ".pkl"), versions.get(key + "_home.pkl"))
+            except Exception:
+                snapshot = None
+            if not snapshot:
+                st.info("저장된 월단위 전략 신호를 확인할 수 없습니다. 해당 투자전략 메뉴에서 업데이트해 주세요.")
+                continue
+            st.caption(f"데이터 기준일 {snapshot['latest']} · 저장 {snapshot['updated']}")
+            _render_home_allocation(_month_label(snapshot['current_period']) + " 확정 목표", snapshot['current'], market)
+            _render_home_allocation(_month_label(snapshot['next_period']) + " 잠정 목표", snapshot['preview'], market)
+            if snapshot['current'] and snapshot['preview']:
+                delta = (snapshot['preview']['stock'] - snapshot['current']['stock']) * 100
+                st.caption(f"다음 달 잠정 주식비중 변화: {delta:+.0f}%p")
+    st.caption("관리자가 연결된 월단위 전략을 계산·저장하면 홈도 자동 반영됩니다. 홈에서 전략을 다시 계산하지 않습니다. 두 시장은 각각 100% 기준이며 합산 계좌 비중이 아닙니다.")
+
+
+if ACTIVE_PAGE == "홈":
+    render_home()
 
 
 # ============================================================
