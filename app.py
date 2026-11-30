@@ -1,3 +1,5 @@
+# v11.74: 데이터 점검 명칭 변경 · 주요 수주잔고 원본 PNG 3열 연속 스크롤 · 주요일정 일반 표
+# v11.73: 주요 일정 메뉴 · 일정 시트만 경량 저장 및 조회
 # v11.72: 업종 수급 오실레이터 페이지 분할 제거 · 기존 3열 크기 유지
 # v11.71: 업종 수급 오실레이터 원본 PNG 경량 저장 및 조회
 # v11.70: 국내 ETF 좌수증가 Top30 경량 업로드 및 저장
@@ -467,7 +469,7 @@ def load_active_result_only(active_key):
     """
     result_keys = [
         "liq", "fg", "canary", "trend", "rotation", "ai", "jp_tw_market",
-        "us_sector", "kr_sector", "kr_etf_shares", "kr_flow", "kr_sector_osc", "kr_fg", "kr_sio", "tw_revenue",
+        "us_sector", "kr_sector", "kr_etf_shares", "kr_flow", "kr_sector_osc", "kr_fg", "kr_sio", "kr_schedule", "kr_backlog", "tw_revenue",
         "kr_monthly", "us_monthly", "us_inverse",
     ]
 
@@ -2626,11 +2628,13 @@ NAV_GROUPS = {
         "미국 위험신호",
         "한국 피어앤그리드 오실레이터",
         "한국 과매도 과매수 점검",
+        "주요일정",
     ],
-    "반도체 데이터 점검": [
+    "데이터 점검": [
         "AI하드웨어 주가 모멘텀 점검",
-        "일본과 대만 시세점검",
+        "일본과 대만 테크 시세 점검",
         "대만 월별 매출",
+        "주요 수주잔고",
     ],
     "주도주·업종": [
         "미국 ETF 소라티노 및 상대강도",
@@ -2652,7 +2656,7 @@ if st.session_state.get("active_page") not in ALL_PAGES:
 
 with st.sidebar:
     st.markdown("## 태린이아빠")
-    st.caption("Market Dashboard · LIVE v11.71")
+    st.caption("Market Dashboard · LIVE v11.73")
     if st.button("회원 로그아웃", key="member_logout", use_container_width=True):
         st.session_state.clear()
         st.rerun()
@@ -2749,7 +2753,7 @@ PAGE_GUIDES = {
         "why": "AI 하드웨어 뉴스가 좋아도 실제 주가 상승이 일부 종목에만 몰리면 추세의 질은 약할 수 있습니다. GPU·메모리·장비·네트워크 등 AI 하드웨어 밸류체인의 Breadth와 모멘텀을 함께 보면 상승이 넓게 퍼지는지 확인할 수 있습니다.",
         "check": "원본 Colab 결과의 기간별 상승·하락 종목 수, Breadth Score, 기울기, 60일 상승종목 비율, 신고가·AI Tech Index 다이버전스를 순서대로 봅니다. 지수는 오르는데 Breadth가 약해지면 쏠림 상승 가능성을 점검합니다.",
     },
-    "일본과 대만 시세점검": {
+    "일본과 대만 테크 시세 점검": {
         "why": "한국 반도체·AI 공급망은 일본 장비·소재와 대만 파운드리·기판·서버 주가 흐름의 영향을 함께 받습니다. 일본과 대만의 핵심 기업들을 묶어 보면 글로벌 공급망에서 어느 테마로 자금이 이동하는지 빠르게 확인할 수 있습니다.",
         "check": "일간·5일·20일 수익률, 상승 종목 비율(Breadth), 국가·업종별 Strength Score와 글로벌 테마 순위를 함께 봅니다. 하루 급등만 보지 말고 5일·20일 추세와 Breadth가 동시에 강해지는 테마를 우선 확인합니다.",
     },
@@ -2800,7 +2804,7 @@ if _guide:
     st.caption("※ 하나의 지표만으로 매수·매도를 결정하기보다, 서로 다른 데이터가 같은 방향을 가리키는지 확인하는 점검용 화면입니다.")
 
 # 수동 업데이트 전용 상태
-for _k in ["liq","fg","canary","trend","rotation","ai","jp_tw_market","us_sector","kr_sector","kr_etf_shares","kr_flow","kr_sector_osc","kr_sio","kr_monthly","us_monthly","us_inverse"]:
+for _k in ["liq","fg","canary","trend","rotation","ai","jp_tw_market","us_sector","kr_sector","kr_etf_shares","kr_flow","kr_sector_osc","kr_sio","kr_schedule","kr_backlog","kr_monthly","us_monthly","us_inverse"]:
     st.session_state.setdefault(_k+"_result", None)
     st.session_state.setdefault(_k+"_updated", None)
 
@@ -4314,9 +4318,11 @@ PAGE_STORAGE_KEY = {
     "미국 위험신호": "canary",
     "한국 피어앤그리드 오실레이터": "kr_fg",
     "한국 과매도 과매수 점검": "kr_sio",
+    "주요일정": "kr_schedule",
     "AI하드웨어 주가 모멘텀 점검": "ai",
-    "일본과 대만 시세점검": "jp_tw_market",
+    "일본과 대만 테크 시세 점검": "jp_tw_market",
     "대만 월별 매출": "tw_revenue",
+    "주요 수주잔고": "kr_backlog",
     "미국 52주 신고가 전략": "rotation",
     "미국 인버스 혼용 전략": "us_inverse",
     "미국 ETF 소라티노 및 상대강도": "us_sector",
@@ -4443,8 +4449,8 @@ if ACTIVE_PAGE == "AI하드웨어 주가 모멘텀 점검":
 # ============================================================
 # 일본 + 대만 시세점검
 # ============================================================
-if ACTIVE_PAGE == "일본과 대만 시세점검":
-    st.subheader("일본과 대만 시세점검")
+if ACTIVE_PAGE == "일본과 대만 테크 시세 점검":
+    st.subheader("일본과 대만 테크 시세 점검")
     st.caption("일본·대만 핵심 반도체/AI 공급망 종목 · 일간/5일/20일 수익률 · Breadth · 글로벌 테마 Strength Score")
     st.caption("원본 Google Colab의 print → 표 → 그래프 출력 순서를 그대로 표시합니다. 방문자는 저장된 마지막 결과만 조회합니다.")
     updated_caption("jp_tw_market")
@@ -5656,7 +5662,7 @@ if ACTIVE_PAGE == "한국 피어앤그리드 오실레이터":
 
 
 # 업종 수급 오실레이터: 엑셀 내 고정 그림만 추출, 원본 시계열은 저장하지 않음.
-def extract_sector_oscillator_images(file_obj, filename):
+def extract_sector_oscillator_images(file_obj, filename, sheet_name="업종그래프"):
     def rels_path(part):
         return posixpath.join(posixpath.dirname(part), "_rels", posixpath.basename(part)+".rels")
     def resolve(part, target):
@@ -5671,8 +5677,8 @@ def extract_sector_oscillator_images(file_obj, filename):
         rid = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
         embed = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
         wb = "xl/workbook.xml"
-        sheet = next((e for e in xml(wb).findall(".//{*}sheet") if e.get("name") == "업종그래프"), None)
-        if sheet is None: raise ValueError("업종그래프 시트가 없습니다.")
+        sheet = next((e for e in xml(wb).findall(".//{*}sheet") if e.get("name") == sheet_name), None)
+        if sheet is None: raise ValueError(f"{sheet_name} 시트가 없습니다.")
         part = rels(wb)[sheet.get(rid)]
         sheet_rels = rels(part)
         entries = []
@@ -5700,7 +5706,7 @@ def extract_sector_oscillator_images(file_obj, filename):
                 if not raw.startswith(b"\x89PNG\r\n\x1a\n"): raise ValueError("잘못된 PNG 그림입니다.")
                 label = (prop.get("descr") or prop.get("name") or "업종 그래프") if prop is not None else "업종 그래프"
                 entries.append((row, col, label.replace(" 수급 오실레이터 고정 그림", ""), raw))
-        if not entries: raise ValueError("업종그래프 시트에서 고정 그림을 찾지 못했습니다.")
+        if not entries: raise ValueError(f"{sheet_name} 시트에서 고정 그림을 찾지 못했습니다.")
     entries.sort(key=lambda x: (x[0], x[1]))
     match = re.search(r"(20\d{2})[.\-_]?(\d{2})[.\-_]?(\d{2})", filename)
     date = "파일명에서 확인되지 않음"
@@ -5740,3 +5746,104 @@ if ACTIVE_PAGE == "업종 수급 오실레이터":
                 with col:
                     st.image(picture["png"], caption=picture["name"], use_container_width=True)
 
+
+
+# v11.73: 일정 시트만 읽고 표시용 4개 열만 저장
+
+def read_member_schedule(file_bytes):
+    from openpyxl import load_workbook
+    book = load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+    try:
+        if "일정" not in book.sheetnames:
+            raise ValueError("'일정' 시트가 없습니다.")
+        ws = book["일정"]
+        records = []
+        header_found = False
+        year = ""
+        def clean(v):
+            return "" if v is None else str(v).strip()
+        for row in ws.iter_rows(min_col=2, max_col=5, values_only=True):
+            y, period, subject, detail = map(clean, row)
+            if not header_found:
+                if (period, subject, detail) == ("시기", "관련종목 및 업종", "내용"):
+                    header_found = True
+                continue
+            if y:
+                year = y
+            if not any((period, subject, detail)):
+                continue
+            records.append({"연도": year, "시기": period, "관련종목 및 업종": subject, "내용": detail})
+        if not header_found or not records:
+            raise ValueError("일정 시트의 헤더 또는 일정 데이터가 없습니다.")
+        return {"rows": records}
+    finally:
+        book.close()
+
+if ACTIVE_PAGE == "주요일정":
+    st.subheader("주요일정")
+    st.caption("카페라떼 회원용 일정 및 수주잔고 엑셀의 ‘일정’ 시트 기준 · 원본 순서 유지")
+    if IS_ADMIN:
+        schedule_upload = st.file_uploader("회원용 일정 엑셀 업로드", type=["xlsx"], key="kr_schedule_upload")
+        if schedule_upload is not None and st.button("일정 업데이트 · GitHub 저장", key="kr_schedule_save"):
+            try:
+                new_schedule = read_member_schedule(schedule_upload.getvalue())
+                schedule_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                ok, msg = github_save_result("kr_schedule", new_schedule, schedule_time)
+                if ok:
+                    st.session_state["kr_schedule_result"] = new_schedule
+                    st.session_state["kr_schedule_updated"] = schedule_time
+                    st.success(msg)
+                else:
+                    st.error(msg)
+            except Exception as exc:
+                st.error(f"일정 읽기 또는 저장 실패: {exc}")
+    updated_caption("kr_schedule")
+    schedule_result = st.session_state.get("kr_schedule_result")
+    if not schedule_result:
+        st.info("관리자가 일정 엑셀을 업로드하면 최신 일정이 표시됩니다.")
+    else:
+        schedule_df = pd.DataFrame(schedule_result["rows"], columns=["연도", "시기", "관련종목 및 업종", "내용"])
+        st.caption(f"전체 {len(schedule_df)}개 일정")
+        import html as _schedule_html
+        # HTML 표는 긴 설명을 줄바꿈하여 원문 전체를 표시한다.
+        _schedule_table = schedule_df.to_html(index=False, escape=True, border=0, classes="td-schedule-table")
+        st.markdown("""<style>
+        .td-schedule-wrap{overflow-x:auto;width:100%;}
+        .td-schedule-table{width:100%;min-width:720px;border-collapse:collapse;table-layout:fixed;font-size:.88rem;}
+        .td-schedule-table th,.td-schedule-table td{padding:9px 10px;border:1px solid #2a3958;text-align:left;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere;}
+        .td-schedule-table th,.td-schedule-table td{background:transparent;}
+        .td-schedule-table th:nth-child(1){width:9%;}.td-schedule-table th:nth-child(2){width:19%;}.td-schedule-table th:nth-child(3){width:29%;}.td-schedule-table th:nth-child(4){width:43%;}
+        </style>""" + '<div class="td-schedule-wrap">' + _schedule_table + '</div>', unsafe_allow_html=True)
+
+
+# v11.74: 주요 수주잔고 — 동일 엑셀의 주요수주잔고 시트 내 PNG만 보관
+if ACTIVE_PAGE == "주요 수주잔고":
+    st.subheader("주요 수주잔고")
+    st.caption("카페라떼 회원용 일정 및 수주잔고 엑셀 · 주요수주잔고 시트의 원본 그림 · 재계산 없음")
+    if IS_ADMIN:
+        backlog_upload = st.file_uploader("회원용 일정 및 수주잔고 엑셀 업로드", type=["xlsx"], key="kr_backlog_upload")
+        if backlog_upload is not None and st.button("수주잔고 그림 추출 · GitHub 저장", key="kr_backlog_save"):
+            try:
+                backlog_upload.seek(0)
+                new_backlog = extract_sector_oscillator_images(backlog_upload, backlog_upload.name, sheet_name="주요수주잔고")
+                backlog_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                ok, msg = github_save_result("kr_backlog", new_backlog, backlog_time)
+                if ok:
+                    st.session_state["kr_backlog_result"] = new_backlog
+                    st.session_state["kr_backlog_updated"] = backlog_time
+                    st.success(msg)
+                else:
+                    st.error(msg)
+            except Exception as exc:
+                st.error(f"그림 추출 또는 저장 실패: {exc}")
+    updated_caption("kr_backlog")
+    backlog_result = st.session_state.get("kr_backlog_result")
+    if not backlog_result:
+        st.info("관리자가 회원용 엑셀을 업로드하면 주요 수주잔고 그래프가 표시됩니다.")
+    else:
+        pictures = backlog_result["images"]
+        st.caption(f"총 {len(pictures)}개 그래프 · 엑셀 배치 순서")
+        for offset in range(0, len(pictures), 3):
+            for col, picture in zip(st.columns(3), pictures[offset:offset+3]):
+                with col:
+                    st.image(picture["png"], use_container_width=True)
