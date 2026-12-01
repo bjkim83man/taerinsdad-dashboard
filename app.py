@@ -1,3 +1,4 @@
+# v11.75: 미국 위험신호 QQQ/TIP 6개월 월봉 이동평균 · 구버전 저장 결과 표시 방지
 # v11.74: 데이터 점검 명칭 변경 · 주요 수주잔고 원본 PNG 3열 연속 스크롤 · 주요일정 일반 표
 # v11.73: 주요 일정 메뉴 · 일정 시트만 경량 저장 및 조회
 # v11.72: 업종 수급 오실레이터 페이지 분할 제거 · 기존 3열 크기 유지
@@ -1198,11 +1199,16 @@ def run_rotation(): return run_source(ROT_SRC)
 def canary():
     raw=yf.download(["QQQ","TIP"],period="3y",auto_adjust=False,progress=False,threads=False)
     p=raw["Close"] if isinstance(raw.columns,pd.MultiIndex) else raw
-    vals={}
-    for t in ["QQQ","TIP"]:
-        s=p[t].dropna()
-        vals[t]=float(np.mean([s.iloc[-1]/s.shift(n).iloc[-1]-1 for n in [21,63,126,252]]))
-    return p.index[-1],vals,("공격 모드" if vals["QQQ"]>0 and vals["TIP"]>0 else "방어 모드")
+    p=p[["QQQ","TIP"]].dropna().sort_index()
+    monthly=p.groupby(p.index.to_period("M")).tail(1)
+    if len(monthly)<6:
+        raise ValueError("QQQ/TIP 6개월 월봉 데이터 부족")
+    ma=monthly.tail(6).mean()
+    close=monthly.iloc[-1]
+    vals={t:float(close[t]/ma[t]-1) for t in ["QQQ","TIP"]}
+    mode="공격 모드" if all(close[t]>ma[t] for t in ["QQQ","TIP"]) else "방어 모드"
+    return monthly.index[-1],vals,mode,{"method":"monthly_ma6_v1","close":close.to_dict(),"ma":ma.to_dict()}
+
 
 @st.cache_data(ttl=3600,show_spinner=False)
 def trend_backtest():
@@ -2739,7 +2745,7 @@ PAGE_GUIDES = {
     },
     "미국 위험신호": {
         "why": "나스닥(QQQ)만 보면 주가 자체의 강함만 보게 됩니다. TIP까지 같이 보면 성장주 모멘텀과 금리·인플레이션 환경이 동시에 위험자산에 우호적인지 빠르게 확인할 수 있습니다.",
-        "check": "QQQ와 TIP의 1·3·6·12개월 평균 모멘텀을 함께 봅니다. 둘 다 양수면 공격적인 환경으로, 한쪽이라도 꺾이면 위험자산 비중을 늘리기 전에 한 번 더 점검하는 카나리아 신호로 사용합니다.",
+        "check": "QQQ와 TIP의 최근 6개 월봉 종가 단순이동평균을 함께 봅니다. 둘 다 6개월선을 상회하면 공격 모드, 한쪽이라도 같거나 하회하면 방어 모드입니다. 월중에는 최신 종가를 해당 월의 임시 월봉으로 반영합니다.",
     },
     "한국 피어앤그리드 오실레이터": {
         "why": "한국시장은 KOSPI와 KOSDAQ의 체감이 크게 다르고 개인 수급의 영향도 큽니다. 가격·모멘텀·수급을 함께 보면서 국내시장의 과열과 공포를 따로 확인하기 위한 화면입니다.",
@@ -4378,14 +4384,15 @@ if ACTIVE_PAGE == "미국 위험신호":
             st.session_state.canary_updated=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             persist_current_result("canary")
     r=st.session_state.canary_result
-    if r is None:
-        st.info("저장된 결과가 없습니다. 위 버튼을 눌러 처음 계산하세요.")
+    if not isinstance(r, (tuple,list)) or len(r)!=4 or not isinstance(r[3],dict) or r[3].get("method")!="monthly_ma6_v1":
+        st.info("6개월 이동평균 방식의 저장 결과가 없습니다. 관리자 업데이트 후 표시됩니다.")
     else:
-        d,v,m=r
+        d,v,m,detail=r
         a,b,c=st.columns(3)
-        with a: card("현재 신호",m,f"기준 {pd.Timestamp(d).date()}")
-        with b: card("QQQ 모멘텀",f"{v['QQQ']:+.2%}","1M·3M·6M·12M 평균")
-        with c: card("TIP 모멘텀",f"{v['TIP']:+.2%}","둘 다 양수면 공격")
+        with a: card("현재 신호",m,f"기준 {pd.Timestamp(d).date()} · 월중 임시 포함")
+        with b: card("QQQ 6개월선 이격률",f"{v['QQQ']:+.2%}",f"종가 {detail['close']['QQQ']:.2f} / 6개월선 {detail['ma']['QQQ']:.2f}")
+        with c: card("TIP 6개월선 이격률",f"{v['TIP']:+.2%}",f"종가 {detail['close']['TIP']:.2f} / 6개월선 {detail['ma']['TIP']:.2f}")
+        st.caption("QQQ와 TIP 모두 6개월선 상회 시 공격 모드 · 그 외 방어 모드. 월중 신호는 예비 신호입니다.")
 
 
 if ACTIVE_PAGE == "미국 52주 신고가 전략":
