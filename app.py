@@ -1,3 +1,5 @@
+# v11.79: 관리자 과거 커밋 이력 초기화 · 최신 Git tree 보존 · 동시 저장 보호
+# v11.78: 주요 미국 ETF 시세 59개 · Finviz 일봉 경량 이미지 · 2/3열 선택 · 순차 요청 및 재호출 제한
 # v11.77: 미국 위험신호 날짜 표시 함수 실행 순서 오류 수정 · 전략/저장 구조 유지
 # v11.76: 미국 위험신호/인버스 혼용 공통 HTS Excel 및 단일 GitHub 결과 · HYG/IEI 4개월 신용 안전핀
 # v11.75: 미국 위험신호 QQQ/TIP 6개월 월봉 이동평균 · 구버전 저장 결과 표시 방지
@@ -159,6 +161,82 @@ def github_storage_stats():
         }
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+# v11.79: data repository only; keep the entire current Git tree byte-for-byte.
+def _reset_history_git(remote, branch, workdir, env):
+    import subprocess
+    def git(*args):
+        try:
+            p = subprocess.run(["git", "-C", workdir, *args], env=env,
+                               capture_output=True, text=True, timeout=180, check=False)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("Git 작업 시간 초과. 원격 상태를 확인한 뒤 다시 시도하세요.") from None
+        if p.returncode:
+            # Do not expose raw stderr: it can contain credentials or internal URLs.
+            raise RuntimeError(f"Git {args[0]} 실패. 권한/브랜치 보호/동시 업데이트 여부를 확인하세요.")
+        return p.stdout.strip()
+    ref = "refs/heads/" + branch
+    git("init", "--bare", "--quiet")
+    git("check-ref-format", ref)
+    refs = git("ls-remote", "--heads", "--tags", remote).splitlines()
+    parsed = [line.split("\t", 1) for line in refs if "\t" in line]
+    if len(parsed) != 1 or parsed[0][1] != ref:
+        raise RuntimeError("다른 브랜치/태그가 있거나 대상 브랜치가 없습니다. 안전을 위해 초기화하지 않습니다.")
+    old = parsed[0][0]
+    git("fetch", "--quiet", "--depth=1", "--no-tags", remote, ref)
+    if git("rev-parse", "FETCH_HEAD") != old:
+        raise RuntimeError("초기화 중 다른 업데이트가 발생했습니다. 변경 없이 중단합니다.")
+    tree = git("rev-parse", old + "^{tree}")
+    entries = git("ls-tree", "-r", "--name-only", tree, "dashboard_data").splitlines()
+    if not entries or not any(p.endswith(".pkl") for p in entries):
+        raise RuntimeError("현재 결과 파일을 찾지 못해 초기화를 중단합니다.")
+    # A shallow fetch hides parents from rev-list, so inspect the raw commit object.
+    raw = git("cat-file", "-p", old).split("\n\n", 1)[0]
+    if not any(line.startswith("parent ") for line in raw.splitlines()):
+        return {"changed": False, "files": len(entries), "tree": tree}
+    new = git("-c", "user.name=Dashboard Maintenance", "-c", "user.email=dashboard-maintenance@users.noreply.github.com",
+              "-c", "commit.gpgsign=false", "commit-tree", tree, "-m", "Reset data history; preserve current files")
+    if git("rev-parse", new + "^{tree}") != tree:
+        raise RuntimeError("파일 내용 검증 실패. 초기화하지 않습니다.")
+    new_raw = git("cat-file", "-p", new).split("\n\n", 1)[0]
+    if any(line.startswith("parent ") for line in new_raw.splitlines()):
+        raise RuntimeError("신규 커밋 검증 실패. 초기화하지 않습니다.")
+    # Atomic compare-and-swap: a concurrent save must never be overwritten.
+    git("push", "--porcelain", f"--force-with-lease={ref}:{old}", remote, f"{new}:{ref}")
+    try:
+        current = git("ls-remote", "--refs", remote, ref)
+    except RuntimeError:
+        raise RuntimeError("전환 요청은 성공했지만 원격 재확인에 실패했습니다. GitHub에서 현재 상태를 확인하세요.") from None
+    if current != f"{new}\t{ref}":
+        raise RuntimeError("전환 후 원격에 추가 변경이 감지되었습니다. 재초기화하지 말고 최신 상태를 확인하세요.")
+    return {"changed": True, "files": len(entries), "tree": tree}
+
+
+def github_reset_data_history():
+    import os, shutil, tempfile
+    if not st.session_state.get("admin_authenticated"):
+        raise RuntimeError("관리자 인증이 필요합니다.")
+    if (str(GH_OWNER).lower(), str(GH_DATA_REPO).lower()) != ("bjkim83man", "taerinsdad-dashboard-data"):
+        raise RuntimeError("지정된 전용 데이터 저장소에서만 초기화할 수 있습니다.")
+    if not GH_TOKEN or not shutil.which("git"):
+        raise RuntimeError("GITHUB_TOKEN 또는 Git 실행 환경이 없습니다.")
+    remote = f"https://github.com/{GH_OWNER}/{GH_DATA_REPO}.git"
+    # No token in the URL, command line, logs or disk. Use process-only Git config.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    auth = base64.b64encode(f"x-access-token:{GH_TOKEN}".encode()).decode()
+    env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_COUNT": "2",
+                "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+                "GIT_CONFIG_VALUE_0": "Authorization: Basic " + auth,
+                "GIT_CONFIG_KEY_1": "credential.helper", "GIT_CONFIG_VALUE_1": ""})
+    with tempfile.TemporaryDirectory(prefix="dashboard-history-") as folder:
+        try:
+            return _reset_history_git(remote, GH_BRANCH, folder, env)
+        finally:
+            # Only caches, not saved results or session data, are invalidated.
+            github_storage_stats.clear()
+            _github_fetch_raw_cached.clear()
+
 
 def _figure_marker(fig):
     """Matplotlib figure를 이미지 대신 숫자 좌표 중심으로 저장한다."""
@@ -471,7 +549,7 @@ def load_active_result_only(active_key):
     - 메뉴를 바꾸면 이전 메뉴의 큰 결과 객체를 즉시 비우고 gc를 실행한다.
     """
     result_keys = [
-        "liq", "fg", "canary", "trend", "rotation", "ai", "jp_tw_market",
+        "liq", "fg", "canary", "trend", "rotation", "ai", "us_etf_charts", "jp_tw_market",
         "us_sector", "kr_sector", "kr_etf_shares", "kr_flow", "kr_sector_osc", "kr_fg", "kr_sio", "kr_schedule", "kr_backlog", "tw_revenue",
         "kr_monthly", "us_monthly", "us_inverse",
     ]
@@ -2698,6 +2776,7 @@ NAV_GROUPS = {
         "주요일정",
     ],
     "데이터 점검": [
+        "주요 미국 ETF 시세",
         "AI하드웨어 주가 모멘텀 점검",
         "일본과 대만 테크 시세 점검",
         "대만 월별 매출",
@@ -2723,7 +2802,7 @@ if st.session_state.get("active_page") not in ALL_PAGES:
 
 with st.sidebar:
     st.markdown("## 태린이아빠")
-    st.caption("Market Dashboard · LIVE v11.73")
+    st.caption("Market Dashboard · LIVE v11.79")
     if st.button("회원 로그아웃", key="member_logout", use_container_width=True):
         st.session_state.clear()
         st.rerun()
@@ -2782,6 +2861,28 @@ with st.sidebar:
             else:
                 st.warning(f"저장용량 조회 실패: {_storage.get('error', '알 수 없는 오류')}")
 
+        with st.expander("과거 커밋 이력 관리", expanded=False):
+            st.caption("현재 화면 결과·이미지·업데이트 날짜 및 모든 최신 파일을 그대로 유지합니다. 과거 버전 복구 이력은 사라집니다.")
+            st.caption("초기화 중에는 다른 관리자 업데이트를 피하세요. 동시 변경 감지 시 중단합니다. GitHub 내부 정리 전에는 전체 용량이 바로 줄지 않을 수 있습니다.")
+            with st.form("history_reset_confirm_form", clear_on_submit=True):
+                _reset_confirm = st.checkbox("최신 결과 유지 및 과거 이력 삭제에 동의합니다.")
+                _reset_submit = st.form_submit_button("과거 커밋 이력 초기화", use_container_width=True)
+            if _reset_submit:
+                if not _reset_confirm:
+                    st.warning("초기화 동의 항목을 먼저 체크하세요.")
+                else:
+                    try:
+                        with st.spinner("현재 파일 동일성 검증 및 이력 초기화 중..."):
+                            _reset_result = github_reset_data_history()
+                        if _reset_result["changed"]:
+                            st.success(f"초기화 완료 · 현재 결과 폴더 파일 {_reset_result['files']}개 및 전체 저장소 최신 파일 동일성 확인")
+                        else:
+                            st.info("이미 단일 커밋 상태입니다. 현재 파일은 변경하지 않았습니다.")
+                        st.caption("저장용량 확인 / 새로고침으로 GitHub 보고치를 다시 확인하세요.")
+                    except Exception as _reset_exc:
+                        st.error(str(_reset_exc) if isinstance(_reset_exc, RuntimeError) else "초기화 확인 중 오류가 발생했습니다. 원격 저장소 상태를 확인하세요.")
+
+
 st.markdown(
     f"""
     <div class="hero">
@@ -2815,6 +2916,10 @@ PAGE_GUIDES = {
     "한국 과매도 과매수 점검": {
         "why": "SIO는 코스피200·코스닥150·코스피대형주처럼 종목군을 묶어, 그날 상승 종목과 하락 종목의 거래량 및 가격 움직임이 어느 쪽에 더 강하게 쏠렸는지를 -100%~+100% 방향으로 보여주는 시장 내부 강도 지표입니다. 지수 등락만 보는 것보다 종목군 내부의 투매·추격매수 강도를 함께 확인할 수 있습니다.",
         "check": "각 종목은 시작일 기준가 대비 종가의 상승·하락을 판별합니다. 상승 거래량 비중과 상승 등락폭 비중의 평균을 '상승 평균', 하락 거래량 비중과 하락 등락폭 비중의 평균을 '하락 평균'으로 계산한 뒤 더 우세한 쪽을 SIO로 표시합니다. SIO ≤ -80%는 과매도, SIO ≥ +80%는 과매수, +90% 이상은 강한 과매수입니다. 과매도 뒤 1~5거래일 안에 +80% 이상으로 전환되면 Bottom 통과로 해석합니다. 날짜 시트를 새로 추가해 같은 파일을 다시 업로드·계산하면 시계열이 자동으로 늘어납니다.",
+    },
+    "주요 미국 ETF 시세": {
+        "why": "미국 주요 지수와 업종·테마 ETF의 차트를 한 화면에서 확인하면 자금이 어느 쪽으로 이동하는지 살펴보기 좋습니다.",
+        "check": "일봉 추세와 거래량, 이동평균선 및 기술적 패턴을 함께 확인합니다. Finviz에서 마지막으로 수집한 이미지이며 실시간 시세가 아닙니다.",
     },
     "AI하드웨어 주가 모멘텀 점검": {
         "why": "AI 하드웨어 뉴스가 좋아도 실제 주가 상승이 일부 종목에만 몰리면 추세의 질은 약할 수 있습니다. GPU·메모리·장비·네트워크 등 AI 하드웨어 밸류체인의 Breadth와 모멘텀을 함께 보면 상승이 넓게 퍼지는지 확인할 수 있습니다.",
@@ -2871,7 +2976,7 @@ if _guide:
     st.caption("※ 하나의 지표만으로 매수·매도를 결정하기보다, 서로 다른 데이터가 같은 방향을 가리키는지 확인하는 점검용 화면입니다.")
 
 # 수동 업데이트 전용 상태
-for _k in ["liq","fg","canary","trend","rotation","ai","jp_tw_market","us_sector","kr_sector","kr_etf_shares","kr_flow","kr_sector_osc","kr_sio","kr_schedule","kr_backlog","kr_monthly","us_monthly","us_inverse"]:
+for _k in ["liq","fg","canary","trend","rotation","ai","us_etf_charts","jp_tw_market","us_sector","kr_sector","kr_etf_shares","kr_flow","kr_sector_osc","kr_sio","kr_schedule","kr_backlog","kr_monthly","us_monthly","us_inverse"]:
     st.session_state.setdefault(_k+"_result", None)
     st.session_state.setdefault(_k+"_updated", None)
 
@@ -4386,6 +4491,7 @@ PAGE_STORAGE_KEY = {
     "한국 피어앤그리드 오실레이터": "kr_fg",
     "한국 과매도 과매수 점검": "kr_sio",
     "주요일정": "kr_schedule",
+    "주요 미국 ETF 시세": "us_etf_charts",
     "AI하드웨어 주가 모멘텀 점검": "ai",
     "일본과 대만 테크 시세 점검": "jp_tw_market",
     "대만 월별 매출": "tw_revenue",
@@ -4485,6 +4591,234 @@ if ACTIVE_PAGE == "미국 52주 신고가 전략":
         st.info("저장된 결과가 없습니다. 관리자가 미국 ETF Excel로 한 번 계산·저장하면 이후 저장 결과를 조회할 수 있습니다.")
     else:
         render_rotation_simple(r)
+
+# ============================================================
+# v11.78: 주요 미국 ETF 시세 — Finviz 일봉 이미지 경량 스냅샷
+# DB 시트의 헤더 순서를 그대로 사용. 회원 조회 시 외부 요청 없음.
+# ============================================================
+US_ETF_CHARTS = (
+    ('QQQ', '나스닥100'), ('SPY', 'S&P500'),
+    ('XLK', '정보기술'), ('XLC', '커뮤니케이션 서비스'),
+    ('XLY', '경기소비재'), ('XLP', '필수소비재'), ('XLI', '산업재'),
+    ('XLB', '소재'), ('XLE', '에너지'), ('XLF', '금융'),
+    ('XLV', '헬스케어'), ('XLU', '유틸리티'), ('XLRE', '부동산'),
+    ('SOXX', '반도체'), ('IGV', '소프트웨어'), ('SKYY', '클라우드 컴퓨팅'),
+    ('FDN', '인터넷 기업'), ('BUG', '사이버보안'),
+    ('XOP', '석유·가스 탐사 및 생산'), ('OIH', '유전 서비스'),
+    ('CRAK', '정유'), ('AMLP', '에너지 인프라·MLP'), ('URA', '우라늄·원자력'),
+    ('KRE', '미국 지역은행'), ('IAI', '증권사·거래소'), ('KIE', '보험'),
+    ('BIZD', '기업개발회사(BDC)·기업대출'), ('IBB', '바이오테크'),
+    ('IHI', '의료기기'), ('IHF', '의료 서비스·건강보험'), ('IHE', '미국 제약'),
+    ('ARKG', '유전체 혁신'), ('GNOM', '유전체·바이오테크'),
+    ('XRT', '소매유통'), ('XHB', '주택건설'), ('PEJ', '레저·엔터테인먼트'),
+    ('PBJ', '식음료'), ('ITA', '항공우주·방산'), ('IYT', '운송'),
+    ('TOLZ', '글로벌 핵심 인프라'), ('CGW', '글로벌 수자원'),
+    ('AIRR', '미국 산업재·산업 리쇼어링'), ('GDX', '금광주'),
+    ('SIL', '은광주'), ('SLX', '철강'), ('COPX', '구리 광산'),
+    ('REMX', '희토류·전략금속'), ('MOO', '농업 관련 기업'), ('WOOD', '목재·산림'),
+    ('ICLN', '글로벌 청정에너지'), ('TAN', '태양광'), ('FAN', '풍력'),
+    ('GRID', '스마트그리드·전력망'), ('IYZ', '미국 통신'),
+    ('LIT', '리튬·배터리'), ('SEA', '글로벌 해운'),
+    ('CARZ', '미래 자동차·모빌리티'), ('UFO', '우주산업'), ('ROBO', '로봇·자동화'),
+)
+US_ETF_CHART_KEY = 'us_etf_charts'
+US_ETF_INTERVAL = 4.0  # 단일 순차 요청, 요청 간 최소 4초
+US_ETF_IMAGE_LIMIT = 45 * 1024  # 이미지당 최대 45 KiB
+US_ETF_COOLDOWN = 20 * 3600
+US_ETF_BLOCK_COOLDOWN = 24 * 3600
+
+@st.cache_resource(show_spinner=False)
+def _us_etf_update_lock():
+    import threading
+    return threading.Lock()
+
+
+def _us_etf_chart_now():
+    from datetime import timezone
+    return datetime.now(timezone(timedelta(hours=9))).strftime('%Y-%m-%d %H:%M:%S KST')
+
+
+def _us_etf_compress_image(raw):
+    """축/가격/출처 로고를 자르지 않고 원본 비율 유지. 원본 파일은 보관하지 않음."""
+    from PIL import Image
+    with Image.open(io.BytesIO(raw)) as source:
+        if not (250 <= source.width <= 4000 and 120 <= source.height <= 3000):
+            raise ValueError('차트 이미지 크기가 예상 범위를 벗어났습니다.')
+        source.load()
+        img = source.convert('RGB')
+    # 선과 작은 글씨에 유리한 indexed PNG를 우선, 필요 시 JPEG로 경량화.
+    resampling = getattr(Image, 'Resampling', Image)
+    img.thumbnail((900, 600), resampling.LANCZOS)
+    for width in (900, 800, 720, 640):
+        candidate = img.copy()
+        candidate.thumbnail((width, 600), resampling.LANCZOS)
+        png = io.BytesIO()
+        candidate.quantize(colors=128).save(png, format='PNG', optimize=True)
+        if png.tell() <= US_ETF_IMAGE_LIMIT:
+            return png.getvalue()
+        for quality in (88, 82, 76):
+            jpeg = io.BytesIO()
+            candidate.save(jpeg, format='JPEG', quality=quality, optimize=True, subsampling=0)
+            if jpeg.tell() <= US_ETF_IMAGE_LIMIT:
+                return jpeg.getvalue()
+    raise ValueError('가독성 유지를 위한 이미지 용량 제한을 충족하지 못했습니다.')
+
+
+def _us_etf_chart_cooldown(result, now=None):
+    now = time.time() if now is None else now
+    return max(0, float((result or {}).get('next_allowed', 0) or 0) - now)
+
+
+def _us_etf_fetch_charts(previous, progress):
+    """관리자 호출 전용. 차단 우회/병렬 요청/자동 재시도 없음."""
+    started = time.time()
+    old = (previous or {}).get('charts', {})
+    charts = {t: old[t] for t, _ in US_ETF_CHARTS if t in old}
+    fresh, errors = [], []
+    blocked = False
+    retry_after = 0
+    with requests.Session() as sess:
+        # 명시적인 앱 식별. 브라우저 위장, 프록시, 도메인 전환을 하지 않음.
+        sess.headers.update({'User-Agent': 'TaerinsDadMarketDashboard/11.78',
+                             'Accept': 'image/png,image/jpeg,image/gif,image/webp',
+                             'Referer': 'https://finviz.com/'})
+        for i, (ticker, _) in enumerate(US_ETF_CHARTS):
+            if i:
+                time.sleep(US_ETF_INTERVAL)
+            progress.progress(i / len(US_ETF_CHARTS), text=f'{i+1}/{len(US_ETF_CHARTS)} · {ticker} 차트 확인 중')
+            try:
+                # Colab의 일봉 캔들/기술적 분석/large 차트 파라미터 사용.
+                with sess.get('https://charts2.finviz.com/chart.ashx',
+                              params={'t': ticker, 'ty': 'c', 'ta': '1', 'p': 'd', 's': 'l'},
+                              timeout=(8, 15), stream=True, allow_redirects=False) as response:
+                    status = response.status_code
+                    if status != 200:
+                        blocked = status in (401, 403, 429, 503) or 300 <= status < 400
+                        if response.headers.get('Retry-After'):
+                            blocked = True
+                            from email.utils import parsedate_to_datetime
+                            try:
+                                retry_after = max(0, int(response.headers['Retry-After']))
+                            except (ValueError, TypeError):
+                                try: retry_after = max(0, parsedate_to_datetime(response.headers['Retry-After']).timestamp() - time.time())
+                                except Exception: pass
+                        errors.append(f'{ticker}: HTTP {status} — 추가 요청 중단')
+                        break
+                    if not response.headers.get('Content-Type', '').lower().startswith('image/'):
+                        blocked = True
+                        errors.append(f'{ticker}: 이미지가 아닌 응답 — 추가 요청 중단')
+                        break
+                    raw = bytearray()
+                    for chunk in response.iter_content(chunk_size=16384):
+                        raw.extend(chunk)
+                        if len(raw) > 2 * 1024 * 1024:
+                            raise ValueError('원본 이미지 크기 제한 초과')
+                packed = _us_etf_compress_image(bytes(raw))
+                charts[ticker] = {'image': packed, 'captured': _us_etf_chart_now()}
+                fresh.append(ticker)
+            except Exception as exc:
+                errors.append(f'{ticker}: {type(exc).__name__} — {str(exc)[:180]} · 추가 요청 중단')
+                break
+    progress.empty()
+    return {'charts': charts, 'fresh': fresh, 'errors': errors,
+            'attempted': _us_etf_chart_now(), 'attempt_epoch': started,
+            'next_allowed': time.time() + max(US_ETF_BLOCK_COOLDOWN if blocked else US_ETF_COOLDOWN, retry_after),
+            'blocked': blocked}
+
+
+def render_us_etf_charts():
+    st.subheader('주요 미국 ETF 시세')
+    st.caption('Finviz 일봉 캔들 차트 · ETF 59개 · 엑셀 DB 순서 · 실시간 스트리밍이 아닌 마지막 저장 이미지')
+    key = US_ETF_CHART_KEY
+    result = st.session_state.get(key + '_result')
+    if IS_ADMIN:
+        st.caption('관리자 전용: 단일 순차 요청(4초 간격), 기본 20시간 재호출 제한, 차단 신호 시 최소 24시간 중단. 회원은 저장 이미지만 조회합니다.')
+        st.caption('Finviz 자동 수집 및 회원 대상 이미지 제공에 필요한 이용 허락을 확인한 뒤 업데이트하세요.')
+        if _us_etf_chart_cooldown(result) > 0:
+            st.info(f'다음 수집 가능까지 약 {_us_etf_chart_cooldown(result)/3600:.1f}시간 남았습니다.')
+        if st.button('🔄 주요 미국 ETF 차트 업데이트', key='upd_us_etf_charts',
+                     disabled=not GH_TOKEN or _us_etf_chart_cooldown(result) > 0):
+            lock = _us_etf_update_lock()
+            if not lock.acquire(blocking=False):
+                st.warning('다른 관리자 세션에서 이미 수집 중입니다.')
+            else:
+                try:
+                    # 기존 세션 캐시가 오래되어도 최신 GitHub 결과의 제한을 우선 확인.
+                    _github_fetch_raw_cached.clear()
+                    latest, latest_updated = github_load_result(key)
+                    if latest is None:
+                        # 로드 실패와 실제 최초 실행(404)을 구별해 기존 이미지 덮어쓰기 방지.
+                        check = requests.get(
+                            f"https://api.github.com/repos/{GH_OWNER}/{GH_DATA_REPO}/contents/dashboard_data/{key}.pkl",
+                            headers=_gh_headers(), params={"ref": GH_BRANCH}, timeout=20)
+                        if check.status_code != 404:
+                            raise RuntimeError(f"최신 저장본 확인 실패(HTTP {check.status_code}) — 안전을 위해 수집하지 않습니다.")
+                    previous = latest if latest is not None else result
+                    if _us_etf_chart_cooldown(previous) > 0:
+                        st.warning('최근 수집 기록이 있어 중복 요청을 하지 않았습니다.')
+                        if latest is not None:
+                            st.session_state[key + '_result'] = latest
+                            st.session_state[key + '_updated'] = latest_updated
+                    else:
+                        # 먼저 실행 기록을 저장해 앱 재시작/중복 클릭 시 재요청을 제한.
+                        reservation = dict(previous or {})
+                        reservation.update({'next_allowed': time.time() + US_ETF_BLOCK_COOLDOWN,
+                                            'attempted': _us_etf_chart_now()})
+                        stamp = latest_updated or st.session_state.get(key + '_updated') or _us_etf_chart_now()
+                        ok, msg = github_save_result(key, reservation, stamp)
+                        if not ok:
+                            st.error('수집 제한 기록 저장 실패 — 외부 요청을 시작하지 않았습니다. ' + msg)
+                        else:
+                            st.session_state[key + '_result'] = reservation
+                            st.session_state[key + '_updated'] = stamp
+                            progress = st.progress(0, text='Finviz 차트 순차 수집 준비')
+                            new = _us_etf_fetch_charts(previous, progress)
+                            stamp = new['attempted'] if new['fresh'] else stamp
+                            ok, msg = github_save_result(key, new, stamp)
+                            if ok:
+                                st.session_state[key + '_result'] = new
+                                st.session_state[key + '_updated'] = stamp
+                                st.success(f"신규 차트 {len(new['fresh'])}/{len(US_ETF_CHARTS)}개 · {msg}")
+                            else:
+                                st.error('새 차트 저장 실패 — 기존 저장본을 유지합니다. ' + msg)
+                except Exception as exc:
+                    st.error(f'ETF 차트 업데이트 중단: {exc}')
+                finally:
+                    lock.release()
+        if not GH_TOKEN:
+            st.warning('GitHub 저장 토큰이 설정되지 않아 외부 요청을 시작하지 않습니다.')
+    result = st.session_state.get(key + '_result') or {}
+    charts = result.get('charts', {})
+    if result.get('attempted'):
+        st.caption('최근 수집 시도: ' + result['attempted'])
+    if result.get('errors'):
+        st.warning('최근 수집이 중단되었습니다. 이전에 저장한 차트는 유지되며, 각 차트의 수집 시각을 확인하세요.')
+        if IS_ADMIN:
+            st.caption(' / '.join(result['errors']))
+    if not charts:
+        st.info('저장된 차트가 없습니다. 관리자가 최초 업데이트를 완료하면 표시됩니다.')
+        return
+    total = sum(len(v['image']) for v in charts.values())
+    st.caption(f'저장 차트 {len(charts)}/{len(US_ETF_CHARTS)}개 · 이미지 합계 {total/1024/1024:.2f} MB · 출처: Finviz')
+    layout = st.radio('차트 배치', ['3열', '2열'], horizontal=True, key='us_etf_chart_layout')
+    ncols = 3 if layout == '3열' else 2
+    fresh = set(result.get('fresh', []))
+    for offset in range(0, len(US_ETF_CHARTS), ncols):
+        for col, (ticker, desc) in zip(st.columns(ncols), US_ETF_CHARTS[offset:offset+ncols]):
+            with col:
+                st.markdown(f'**{ticker} · {desc}**')
+                item = charts.get(ticker)
+                if item:
+                    st.image(item['image'], use_container_width=True)
+                    st.caption('수집: ' + item['captured'] + (' · 이전 저장본' if ticker not in fresh else ''))
+                else:
+                    st.caption('아직 저장된 차트 없음')
+    st.caption('출처: Finviz (finviz.com) · 수집 시각은 거래일/정규장 종가 확정 시각과 다를 수 있습니다.')
+
+
+if ACTIVE_PAGE == '주요 미국 ETF 시세':
+    render_us_etf_charts()
+
 
 if ACTIVE_PAGE == "AI하드웨어 주가 모멘텀 점검":
     st.subheader("AI하드웨어 주가 모멘텀 점검")
