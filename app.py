@@ -1,3 +1,4 @@
+# v11.77: 미국 위험신호 날짜 표시 함수 실행 순서 오류 수정 · 전략/저장 구조 유지
 # v11.76: 미국 위험신호/인버스 혼용 공통 HTS Excel 및 단일 GitHub 결과 · HYG/IEI 4개월 신용 안전핀
 # v11.75: 미국 위험신호 QQQ/TIP 6개월 월봉 이동평균 · 구버전 저장 결과 표시 방지
 # v11.74: 데이터 점검 명칭 변경 · 주요 수주잔고 원본 PNG 3열 연속 스크롤 · 주요일정 일반 표
@@ -1831,6 +1832,15 @@ def _shared_inverse_update(page_key):
                     st.error("계산 완료, GitHub 저장 실패: 기존 결과 유지 · " + str(msg))
             except Exception as e:
                 st.error(f"공통 Excel 업데이트 오류: {e}")
+
+
+def _fmt_signal_date(v):
+    try:
+        if pd.isna(v):
+            return "NaT"
+        return pd.Timestamp(v).strftime("%Y-%m-%d")
+    except Exception:
+        return str(v)
 
 
 def _render_credit_risk_signal(signal, allocation, heading):
@@ -4691,13 +4701,6 @@ def _monthly_signal_pair(result):
     }
 
 
-def _fmt_signal_date(v):
-    try:
-        if pd.isna(v):
-            return "NaT"
-        return pd.Timestamp(v).strftime("%Y-%m-%d")
-    except Exception:
-        return str(v)
 
 
 def _fmt_raw_text(v, empty=""):
